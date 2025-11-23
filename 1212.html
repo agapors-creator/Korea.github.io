@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>MyLuxler Controller</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel (JSX 변환용) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Lucide Icons (전역 스크립트) -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Firebase SDK (모듈 방식이 아닌 호환성 스크립트 사용) -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+
+    <style>
+        /* 스크롤바 숨기기 및 모바일 최적화 */
+        body { -webkit-tap-highlight-color: transparent; user-select: none; }
+        ::-webkit-scrollbar { width: 0px; background: transparent; }
+    </style>
+</head>
+<body class="bg-stone-900 text-white">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // --- 아이콘 컴포넌트 매핑 ---
+        const { 
+            Bluetooth, Loader2, CheckCircle, AlertTriangle, ChevronRight, ChevronLeft, 
+            XCircle, BedDouble, Smile, Zap, ZapOff, Clock, Thermometer, Power, 
+            ChevronDown, ChevronUp, Play, Settings, X, Sparkles, TimerOff, 
+            CalendarClock, Bell, User 
+        } = lucide.icons;
+
+        // Lucide 아이콘을 React 컴포넌트로 변환하는 헬퍼
+        const Icon = ({ name, ...props }) => {
+            const IconComponent = lucide.icons[name];
+            return IconComponent ? <IconComponent {...props} /> : null;
+        };
+
+        // --- 상수 및 설정 ---
+        const LOGO_URL = 'https://postfiles.pstatic.net/MjAyNTEwMzFfMjAz/MDAxNzYxOTE0OTIyMjQ4.Fq1Lj_-OI8_STqGtpkJHym11-D8Je8wz-CzsDynXfoMg.eGrml_zHemY63sSWgFrEol-Lzmphe70lsLDH5YS0nXog.PNG/1%ED%88%AC%EB%AA%85.png?type=w966';
+        const TOP_LOGO_URL = 'https://www.chilgok.go.kr/search/front/images/top_log.png';
+        const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+        const TX_CHARACTERISTIC_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+        const RX_CHARACTERISTIC_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+        const GEMINI_API_KEY = ""; // *** 여기에 실제 Gemini API 키를 입력하세요 (선택 사항) ***
+
+        // --- Firebase 초기화 (본인의 설정으로 교체 필요) ---
+        // 테스트용 빈 설정 (실제 사용 시 본인의 Firebase 콘솔 설정을 넣으세요)
+        const firebaseConfig = {
+            apiKey: "YOUR_API_KEY",
+            authDomain: "YOUR_PROJECT.firebaseapp.com",
+            projectId: "YOUR_PROJECT_ID",
+            storageBucket: "YOUR_PROJECT.appspot.com",
+            messagingSenderId: "SENDER_ID",
+            appId: "APP_ID"
+        };
+
+        let db, auth;
+        try {
+            // 실제 Firebase 연결을 원하면 위 설정을 채우고 아래 조건을 제거하세요.
+            if (firebaseConfig.apiKey !== "YOUR_API_KEY") {
+                const app = firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore();
+                auth = firebase.auth();
+            } else {
+                console.log("Firebase 설정이 없습니다. 로컬 모드로 동작합니다.");
+            }
+        } catch (e) { console.error("Firebase Init Error", e); }
+
+        // --- 메인 App 컴포넌트 ---
+        function App() {
+            const [currentPage, setCurrentPage] = React.useState('splash');
+            const [userId, setUserId] = React.useState(null);
+            
+            // BLE 상태
+            const [scanStatus, setScanStatus] = React.useState('idle');
+            const [scanError, setScanError] = React.useState(null);
+            const [bleDevice, setBleDevice] = React.useState(null);
+            const [txCharacteristic, setTxCharacteristic] = React.useState(null);
+
+            // 제어 상태
+            const [pillowTemp, setPillowTemp] = React.useState(35);
+            const [maskTemp, setMaskTemp] = React.useState(15);
+            const [reservationOffMinutes, setReservationOffMinutes] = React.useState(360);
+            const [reservationOnWaitMinutes, setReservationOnWaitMinutes] = React.useState(0);
+            const [reservationOnRunMinutes, setReservationOnRunMinutes] = React.useState(360);
+            
+            const [isRunning, setIsRunning] = React.useState(false);
+            const [remainingTimeSeconds, setRemainingTimeSeconds] = React.useState(0);
+            const [reservationEndTime, setReservationEndTime] = React.useState(null);
+            const [operationStartTime, setOperationStartTime] = React.useState(null);
+
+            // 모달 상태
+            const [showLuckyModal, setShowLuckyModal] = React.useState(false);
+            const [showReservationOffModal, setShowReservationOffModal] = React.useState(false);
+            const [showReservationOnModal, setShowReservationOnModal] = React.useState(false);
+            const [showReservationConfirm, setShowReservationConfirm] = React.useState(false);
+            const [showAiModal, setShowAiModal] = React.useState(false);
+
+            // AI & 테스트
+            const [aiPrompt, setAiPrompt] = React.useState('');
+            const [aiLoading, setAiLoading] = React.useState(false);
+            const [aiRecommendation, setAiRecommendation] = React.useState(null);
+            const [aiError, setAiError] = React.useState(null);
+            const [testPressTimer, setTestPressTimer] = React.useState(null);
+
+            // 임시 상태 (모달용)
+            const [tempReservationOffMinutes, setTempReservationOffMinutes] = React.useState(360);
+            const [tempReservationOnWaitMinutes, setTempReservationOnWaitMinutes] = React.useState(0);
+            const [tempReservationOnRunMinutes, setTempReservationOnRunMinutes] = React.useState(360);
+
+            // --- Firebase Auth (Optional) ---
+            React.useEffect(() => {
+                if (auth) {
+                    auth.onAuthStateChanged(user => {
+                        if (user) setUserId(user.uid);
+                        else auth.signInAnonymously().catch(console.error);
+                    });
+                }
+            }, []);
+
+            // --- 타이머 ---
+            React.useEffect(() => {
+                const timer = setInterval(() => {
+                    if (isRunning) {
+                        setRemainingTimeSeconds(prev => {
+                            if (prev <= 1) {
+                                setIsRunning(false);
+                                setOperationStartTime(null);
+                                return 0;
+                            }
+                            return prev - 1;
+                        });
+                    } else if (reservationEndTime) {
+                        const now = Date.now();
+                        const secondsLeft = Math.ceil((reservationEndTime - now) / 1000);
+                        if (secondsLeft <= 0) {
+                            setReservationEndTime(null);
+                            handleOperationToggle(true, reservationOnRunMinutes);
+                        } else {
+                            setRemainingTimeSeconds(secondsLeft);
+                        }
+                    }
+                }, 1000);
+                return () => clearInterval(timer);
+            }, [isRunning, reservationEndTime, reservationOnRunMinutes]);
+
+            // --- BLE 기능 ---
+            const sendBleCommand = async (command) => {
+                if (!txCharacteristic) {
+                    console.warn("BLE 미연결 (시뮬레이션):", command);
+                    return; 
+                }
+                try {
+                    const encoder = new TextEncoder();
+                    await txCharacteristic.writeValue(encoder.encode(command));
+                    console.log("전송:", command);
+                } catch (e) { console.error("전송 실패", e); }
+            };
+
+            const handleBleNotification = (event) => {
+                const value = event.target.value;
+                const decoder = new TextDecoder();
+                const dataString = decoder.decode(value);
+                console.log("수신:", dataString);
+
+                if (dataString.startsWith('TEMP_PILLOW:')) {
+                    setPillowTemp(parseInt(dataString.substring(12)));
+                } else if (dataString.startsWith('TEMP_MASK:')) {
+                    setMaskTemp(parseInt(dataString.substring(10)));
+                } else if (dataString === 'RESERVATION_FIRED') {
+                    setReservationEndTime(null);
+                    handleOperationToggle(true, reservationOnRunMinutes);
+                }
+            };
+
+            const handleScan = async () => {
+                setScanStatus('scanning');
+                setScanError(null);
+                if (testPressTimer) clearTimeout(testPressTimer);
+
+                try {
+                    const device = await navigator.bluetooth.requestDevice({
+                        filters: [{ namePrefix: 'myluxler' }],
+                        optionalServices: [SERVICE_UUID]
+                    });
+                    setScanStatus('connecting');
+                    setBleDevice(device);
+                    
+                    const server = await device.gatt.connect();
+                    const service = await server.getPrimaryService(SERVICE_UUID);
+                    const txChar = await service.getCharacteristic(TX_CHARACTERISTIC_UUID);
+                    const rxChar = await service.getCharacteristic(RX_CHARACTERISTIC_UUID);
+
+                    setTxCharacteristic(txChar);
+                    
+                    await rxChar.startNotifications();
+                    rxChar.addEventListener('characteristicvaluechanged', handleBleNotification);
+                    device.addEventListener('gattserverdisconnected', onDisconnected);
+
+                    setScanStatus('connected');
+                    setShowLuckyModal(true);
+                } catch (e) {
+                    setScanStatus('idle');
+                    setScanError(e.message);
+                }
+            };
+
+            const onDisconnected = () => {
+                setBleDevice(null);
+                setTxCharacteristic(null);
+                setScanStatus('idle');
+                setIsRunning(false);
+                setCurrentPage('scan');
+            };
+
+            // --- 테스트 모드 ---
+            const handleTestPressStart = () => {
+                const timer = setTimeout(() => {
+                    setScanStatus('connected');
+                    setShowLuckyModal(true);
+                }, 2000);
+                setTestPressTimer(timer);
+            };
+            const handleTestPressEnd = () => {
+                if (testPressTimer) clearTimeout(testPressTimer);
+            };
+
+            // --- 제어 로직 ---
+            const handleOperationToggle = (forceStart = false, startMinutes = reservationOffMinutes) => {
+                if (isRunning && !forceStart) {
+                    setIsRunning(false);
+                    setRemainingTimeSeconds(0);
+                    setOperationStartTime(null);
+                    sendBleCommand('STOP');
+                } else {
+                    setIsRunning(true);
+                    setRemainingTimeSeconds(startMinutes * 60);
+                    setOperationStartTime(Date.now());
+                    if (reservationEndTime) {
+                        setReservationEndTime(null);
+                        sendBleCommand('RES_CANCEL');
+                    }
+                    sendBleCommand(`START:${startMinutes}`);
+                }
+            };
+
+            const handleReservationOffSave = (val) => {
+                setReservationOffMinutes(val);
+                setShowReservationOffModal(false);
+                sendBleCommand(`RES_OFF:${val}`);
+                if (isRunning && operationStartTime) {
+                    const elapsed = Math.floor((Date.now() - operationStartTime)/1000);
+                    const remain = (val * 60) - elapsed;
+                    if (remain > 0) setRemainingTimeSeconds(remain);
+                    else handleOperationToggle();
+                }
+            };
+
+            const handleReservationOnSave = (wait, run) => {
+                setReservationOnWaitMinutes(wait);
+                setReservationOnRunMinutes(run);
+                setShowReservationOnModal(false);
+                if (wait > 0) {
+                    setReservationEndTime(Date.now() + wait * 60000);
+                    setRemainingTimeSeconds(wait * 60);
+                    if (isRunning) {
+                        setIsRunning(false);
+                        setOperationStartTime(null);
+                    }
+                    sendBleCommand(`RES_ON:${wait},${run}`);
+                    setShowReservationConfirm(true);
+                } else {
+                    setReservationEndTime(null);
+                    sendBleCommand('RES_CANCEL');
+                }
+            };
+
+            // --- AI 추천 ---
+            const getAiRecommendation = async () => {
+                if (!aiPrompt) return;
+                setAiLoading(true); setAiError(null); setAiRecommendation(null);
+                
+                if (!GEMINI_API_KEY) {
+                    setAiError("API 키가 설정되지 않았습니다.");
+                    setAiLoading(false);
+                    return;
+                }
+
+                try {
+                    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${GEMINI_API_KEY}`, {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: aiPrompt }] }],
+                            systemInstruction: { parts: [{ text: "베개 온도(30-40), 마스크 온도(10-20), 사용시간(30분단위) JSON 응답. 키: pillowTemp, maskTemp, durationMinutes, reason" }] },
+                            generationConfig: { responseMimeType: "application/json" }
+                        })
+                    });
+                    const data = await response.json();
+                    const result = JSON.parse(data.candidates[0].content.parts[0].text);
+                    setAiRecommendation(result);
+                } catch (e) { setAiError("AI 요청 실패"); } 
+                finally { setAiLoading(false); }
+            };
+
+            const applyAi = () => {
+                if (!aiRecommendation) return;
+                const { pillowTemp, maskTemp, durationMinutes } = aiRecommendation;
+                setPillowTemp(pillowTemp); setMaskTemp(maskTemp); setReservationOffMinutes(durationMinutes);
+                sendBleCommand(`PILLOW_TEMP:${pillowTemp}`);
+                sendBleCommand(`MASK_TEMP:${maskTemp}`);
+                sendBleCommand(`RES_OFF:${durationMinutes}`);
+                if (!isRunning) handleOperationToggle(true, durationMinutes);
+                setShowAiModal(false);
+            };
+
+            // --- 렌더링 헬퍼 ---
+            const formatTime = (secs) => {
+                if (reservationEndTime) {
+                    const m = Math.ceil(secs / 60);
+                    return m > 60 ? `${Math.floor(m/60)}시간 ${m%60}분 후 켜짐` : `${m}분 후 켜짐`;
+                }
+                if (secs <= 0) return '00:00';
+                const h = Math.floor(secs / 3600);
+                const m = Math.floor((secs % 3600) / 60);
+                const s = secs % 60;
+                return h > 0 ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+            };
+
+            const formatMin = (m) => m === 0 ? '설정 안 함' : (m >= 60 ? `${Math.floor(m/60)}시간 ${m%60 > 0 ? m%60+'분' : ''}` : `${m}분`);
+
+            // --- 화면 렌더링 ---
+            if (currentPage === 'splash') {
+                return (
+                    <div className="flex flex-col items-center justify-between w-full min-h-screen p-8" onClick={() => setCurrentPage('scan')}>
+                        <img src={TOP_LOGO_URL} className="w-32 h-auto mt-4" onError={(e) => e.target.style.display='none'} />
+                        <div className="text-center">
+                            <img src={LOGO_URL} className="w-48 h-auto mb-8 mx-auto" onClick={(e) => e.stopPropagation()} onError={(e) => e.target.style.display='none'} />
+                            <h1 className="text-5xl font-bold mb-4 text-amber-500">MyLuxler</h1>
+                            <p className="text-xl text-stone-300 animate-pulse">화면을 터치하여 시작하세요</p>
+                        </div>
+                        <div className="h-16"></div>
+                    </div>
+                );
+            }
+
+            if (currentPage === 'scan') {
+                return (
+                    <div className="flex flex-col items-center justify-center w-full min-h-screen p-8">
+                        {scanStatus === 'idle' ? (
+                            <>
+                                <h2 className="text-2xl font-semibold mb-6 text-stone-300">장치 연결</h2>
+                                <button 
+                                    onClick={handleScan}
+                                    onMouseDown={handleTestPressStart} onMouseUp={handleTestPressEnd} onMouseLeave={handleTestPressEnd}
+                                    onTouchStart={handleTestPressStart} onTouchEnd={handleTestPressEnd}
+                                    className="w-full max-w-sm bg-amber-600 text-black py-4 px-6 rounded-lg text-lg font-bold shadow-lg hover:bg-amber-500 flex items-center justify-center gap-3 select-none"
+                                >
+                                    <Icon name="Bluetooth" className="h-6 w-6" /> 장치 찾기
+                                </button>
+                                {scanError && <p className="text-red-400 mt-6 text-center max-w-sm"><Icon name="XCircle" className="h-5 w-5 inline-block mr-2"/>{scanError}</p>}
+                            </>
+                        ) : (
+                            <div className="flex flex-col items-center text-amber-500">
+                                <Icon name="Loader2" className="h-16 w-16 animate-spin" />
+                                <p className="text-xl mt-6">{scanStatus === 'scanning' ? '찾는 중...' : '연결 중...'}</p>
+                            </div>
+                        )}
+                    </div>
+                );
+            }
+
+            // Control Page
+            return (
+                <div className="flex flex-col w-full min-h-screen">
+                    <div className="sticky top-0 w-full bg-stone-800 shadow-md z-10 p-4 text-center">
+                        <h2 className="text-3xl font-bold text-amber-500">{formatTime(remainingTimeSeconds)}</h2>
+                        <p className="text-sm text-stone-400">{reservationEndTime ? '예약 대기 중' : (isRunning ? '남은 시간' : '정지됨')}</p>
+                    </div>
+
+                    <div className="flex-grow p-6 space-y-8 overflow-y-auto pb-24">
+                        <div className="text-center">
+                            <button onClick={() => handleOperationToggle()} className={`w-3/4 max-w-xs py-4 rounded-lg text-lg font-bold shadow-lg ${isRunning ? 'bg-stone-700 text-stone-300' : 'bg-amber-600 text-black'}`}>
+                                <div className="flex items-center justify-center gap-2">
+                                    <Icon name={isRunning ? "ZapOff" : "Zap"} className="h-5 w-5" />
+                                    {isRunning ? "작동 중지" : "작동 시작"}
+                                </div>
+                            </button>
+                        </div>
+
+                        <div className="space-y-6">
+                            <TempSlider label="베개 온도" value={pillowTemp} min={30} max={40} unit="°C" color="text-amber-500" accent="accent-amber-600" onChange={e => {setPillowTemp(parseInt(e.target.value)); sendBleCommand(`PILLOW_TEMP:${e.target.value}`)}} />
+                            <TempSlider label="마스크 온도" value={maskTemp} min={10} max={20} unit="°C" color="text-sky-400" accent="accent-sky-500" onChange={e => {setMaskTemp(parseInt(e.target.value)); sendBleCommand(`MASK_TEMP:${e.target.value}`)}} />
+                        </div>
+
+                        <div className="pt-2">
+                            <button onClick={() => setShowAiModal(true)} className="w-full py-3 px-5 rounded-lg text-lg font-semibold shadow-md flex items-center justify-center gap-3 bg-gradient-to-r from-purple-600 to-indigo-600 text-white">
+                                <Icon name="Sparkles" className="h-5 w-5" /> AI 추천 설정
+                            </button>
+                        </div>
+
+                        <div className="bg-stone-800 rounded-lg p-5 shadow-inner space-y-3">
+                            <h3 className="text-lg font-semibold mb-4 text-stone-300 flex items-center gap-2"><Icon name="Settings" className="h-5 w-5 text-amber-500"/> 예약 설정</h3>
+                            <InfoRow label="예약 끄기" value={formatMin(reservationOffMinutes)} icon="TimerOff" />
+                            <InfoRow label="예약 켜기 (대기)" value={formatMin(reservationOnWaitMinutes)} icon="CalendarClock" />
+                            <InfoRow label="예약 켜기 (작동)" value={formatMin(reservationOnRunMinutes)} icon="Clock" />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4 pt-2">
+                            <button onClick={() => {setTempReservationOffMinutes(reservationOffMinutes); setShowReservationOffModal(true)}} disabled={!isRunning} className="py-3 px-4 rounded-lg font-medium bg-stone-700 text-stone-200 hover:bg-stone-600 disabled:opacity-50 flex justify-center gap-2"><Icon name="TimerOff" className="h-5 w-5"/> 예약 끄기</button>
+                            <button onClick={() => {setTempReservationOnWaitMinutes(reservationOnWaitMinutes); setTempReservationOnRunMinutes(reservationOnRunMinutes); setShowReservationOnModal(true)}} className="py-3 px-4 rounded-lg font-medium bg-stone-700 text-stone-200 hover:bg-stone-600 flex justify-center gap-2"><Icon name="CalendarClock" className="h-5 w-5"/> 예약 켜기</button>
+                        </div>
+                    </div>
+
+                    <footer className="w-full bg-stone-800 p-4 text-center border-t border-stone-700">
+                        <img src={LOGO_URL} className="w-24 h-auto mx-auto mb-2 opacity-50" onError={(e) => e.target.style.display='none'}/>
+                        <p className="text-xs text-stone-500">문의: picy@naver.com</p>
+                    </footer>
+
+                    {/* Modals */}
+                    {showLuckyModal && <Modal title="연결 성공!" onClose={() => {setShowLuckyModal(false); setCurrentPage('control')}}><div className="text-center"><Icon name="CheckCircle" className="h-16 w-16 text-green-500 mx-auto mb-4"/><h3 className="text-2xl font-bold mb-3">Lucky!</h3><button onClick={() => {setShowLuckyModal(false); setCurrentPage('control')}} className="w-full bg-amber-600 text-black py-3 rounded-lg font-bold">확인</button></div></Modal>}
+                    
+                    {showReservationConfirm && <Modal title="설정 완료" onClose={() => setShowReservationConfirm(false)}><div className="text-center"><Icon name="Bell" className="h-12 w-12 text-amber-500 mx-auto mb-4"/><p className="text-lg mb-6">예약이 설정되었습니다.</p><button onClick={() => setShowReservationConfirm(false)} className="w-full bg-stone-700 text-white py-3 rounded-lg font-bold">확인</button></div></Modal>}
+
+                    {showReservationOffModal && (
+                        <Modal title="예약 끄기 설정" onClose={() => setShowReservationOffModal(false)}>
+                            <TimeSelector label="총 작동 시간" value={tempReservationOffMinutes} onChange={setTempReservationOffMinutes} options={Array.from({length:12},(_,i)=>(i+1)*30)} format={formatMin} />
+                            <button onClick={() => handleReservationOffSave(tempReservationOffMinutes)} className="w-full bg-amber-600 text-black py-3 mt-4 rounded-lg font-bold">확인</button>
+                        </Modal>
+                    )}
+
+                    {showReservationOnModal && (
+                        <Modal title="예약 켜기 설정" onClose={() => setShowReservationOnModal(false)}>
+                            <div className="space-y-4">
+                                <TimeSelector label="대기 시간" value={tempReservationOnWaitMinutes} onChange={setTempReservationOnWaitMinutes} options={Array.from({length:21},(_,i)=>i*30)} format={formatMin} showZero={true} />
+                                <TimeSelector label="작동 시간" value={tempReservationOnRunMinutes} onChange={setTempReservationOnRunMinutes} options={Array.from({length:12},(_,i)=>(i+1)*30)} format={formatMin} />
+                            </div>
+                            <button onClick={() => handleReservationOnSave(tempReservationOnWaitMinutes, tempReservationOnRunMinutes)} className="w-full bg-amber-600 text-black py-3 mt-4 rounded-lg font-bold">확인</button>
+                        </Modal>
+                    )}
+
+                    {showAiModal && (
+                        <Modal title="✨ AI 추천" onClose={() => setShowAiModal(false)}>
+                            {!aiRecommendation ? (
+                                <div className="space-y-4">
+                                    <p className="text-stone-300">현재 상태를 알려주세요.</p>
+                                    <textarea value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} className="w-full h-24 p-3 bg-stone-900 border border-stone-700 rounded-lg text-white" placeholder="예: 머리가 아파요" />
+                                    <button onClick={getAiRecommendation} disabled={aiLoading} className="w-full bg-purple-600 text-white py-3 rounded-lg font-bold">{aiLoading ? <Icon name="Loader2" className="h-6 w-6 animate-spin mx-auto"/> : '추천 받기'}</button>
+                                    {aiError && <p className="text-red-400 text-center">{aiError}</p>}
+                                </div>
+                            ) : (
+                                <div className="bg-stone-900 p-4 rounded-lg space-y-4">
+                                    <p className="italic text-stone-300">"{aiRecommendation.reason}"</p>
+                                    <div className="flex justify-around text-center font-bold">
+                                        <div><div className="text-xs text-stone-400">베개</div>{aiRecommendation.pillowTemp}°C</div>
+                                        <div><div className="text-xs text-stone-400">마스크</div>{aiRecommendation.maskTemp}°C</div>
+                                        <div><div className="text-xs text-stone-400">시간</div>{formatMin(aiRecommendation.durationMinutes)}</div>
+                                    </div>
+                                    <button onClick={applyAi} className="w-full bg-amber-600 text-black py-3 rounded-lg font-bold">적용하기</button>
+                                </div>
+                            )}
+                        </Modal>
+                    )}
+                </div>
+            );
+        }
+
+        // --- Sub Components ---
+        const Modal = ({ title, children, onClose }) => (
+            <div className="fixed inset-0 bg-black bg-opacity-80 flex items-center justify-center z-50 p-4" onClick={onClose}>
+                <div className="bg-stone-800 w-full max-w-sm rounded-xl overflow-hidden" onClick={e => e.stopPropagation()}>
+                    <div className="flex justify-between items-center p-4 border-b border-stone-700">
+                        <h3 className="text-xl font-bold text-amber-500">{title}</h3>
+                        <button onClick={onClose}><Icon name="X" className="h-6 w-6 text-stone-400"/></button>
+                    </div>
+                    <div className="p-4">{children}</div>
+                </div>
+            </div>
+        );
+
+        const TempSlider = ({ label, value, min, max, unit, color, accent, onChange }) => (
+            <div className="bg-stone-800 rounded-lg p-5 shadow-inner">
+                <div className="flex justify-between items-center mb-3">
+                    <span className="text-lg font-semibold text-stone-300">{label}</span>
+                    <span className="text-2xl font-bold text-white">{value}<span className="text-lg text-stone-400 ml-1">{unit}</span></span>
+                </div>
+                <input type="range" min={min} max={max} value={value} onChange={onChange} className={`w-full h-2 bg-stone-700 rounded-lg appearance-none cursor-pointer ${accent}`} />
+                <div className="flex justify-between text-sm text-stone-500 mt-1"><span>{min}°</span><span>{max}°</span></div>
+            </div>
+        );
+
+        const InfoRow = ({ label, value, icon }) => (
+            <div className="flex justify-between items-center text-stone-300">
+                <div className="flex items-center gap-3"><Icon name={icon} className="h-5 w-5"/> <span className="text-sm">{label}</span></div>
+                <span className="font-semibold">{value}</span>
+            </div>
+        );
+
+        const TimeSelector = ({ label, value, onChange, options, format, showZero }) => {
+            const ref = React.useRef(null);
+            // 모달 열릴 때 자동 스크롤
+            React.useEffect(() => {
+                if(ref.current) {
+                    const selected = ref.current.querySelector(`[data-value="${value}"]`);
+                    if(selected) selected.scrollIntoView({block: 'center'});
+                }
+            }, []);
+
+            return (
+                <div>
+                    <label className="block text-sm font-medium text-stone-400 mb-2">{label}</label>
+                    <div ref={ref} className="h-32 overflow-y-auto bg-stone-900 rounded-lg border border-stone-700 snap-y">
+                        {options.map(opt => (
+                            <div key={opt} data-value={opt} onClick={() => onChange(opt)} className={`h-10 flex items-center justify-center cursor-pointer snap-center ${value === opt ? 'text-amber-500 font-bold bg-stone-800' : 'text-stone-500'}`}>
+                                {showZero && opt === 0 ? '설정 안 함' : format(opt)}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
